@@ -2,13 +2,19 @@
 
 ## 产物
 
-- 文件：`aria2.fpk`（版本 `0.2.4`，10,647,103 B；GitHub Release 中名为 `aria2-0.2.4-x86_64.fpk`）
+- 文件：`aria2.fpk`（版本 `0.2.5`，10,646,353 B；GitHub Release 中名为 `aria2-0.2.5-x86_64.fpk`）
 - 架构：x86_64（manifest 使用 `platform = x86`）
-- FPK 外层 SHA-256：`ABECDB8EE51774047377C5D96D47A44C5862173CE8B67475067042AAB805C5F6`
+- FPK 外层 SHA-256：`7889990096C67964527F2F1017373A73876F45F8938CED237AA60C65498AF4CF`
   （仅作当次产物指纹；因 `fnpack` 元数据不稳定，溯源以下方解包清单为准）
 - 应用标识：`appname = aria2`，专属账号与组 `aria2`，开发者与发布者 `vinson023`。
   这是相对 `0.1.x` 的**破坏性改名**，应用中心按新应用处理，旧 `aria2pro` 应用不会被覆盖升级
   （见 `docs/adr/ADR-018-identity-rename-and-archive-automation.md`）。
+- `0.2.5` 修复：共享目录授权通道由「组位」改为「other 位」。三组整机重启对照实验确认，
+  飞牛重置共享目录权限时只做 `chgrp Administrators` + 清空 group 位，属主与 other 位
+  保持不动：`775 admin:aria2` 开机变 `705`（授权失效）、`775 aria2:aria2` 开机同样变
+  `705`（属主被改回）、而 `707` 开机仍为 `707`。因此改为 `chmod o+rwx`，属主与组不变，
+  开机不再打断写权限，权限窗口归零；看护降级为安全网，并改读持久配置以避开重启期间
+  `/run/aria2/config.json` 被删建的间隙（见 ADR-019 决策 10、11）。
 - `0.2.4` 新增：安装向导可设置 RPC/BT/DHT 三个端口、RPC 密钥、下载完成后自动归档
   （`SPECIAL_MODE`）与下载文件夹路径；新增 `wizard/config`，安装完成后可在应用中心
   「应用设置」里修改同一组参数，保存后按需自动重启生效。落盘、校验与目录创建统一收口到
@@ -23,9 +29,9 @@
 - Core：Aria2 1.36.0 加同一组 4 个补丁，**完全静态链接**（musl），10,739,352 B，
   SHA-256 `A482FB24722B87A0A719ACEE330E329D6DFA21075808C66202E451782812015B`
   （自 `0.1.95` 起逐字节未变）。
-- 管理器：静态 Go x86_64，7,819,424 B（`0.2.4` 重新编译，含向导配置写入、目录自动授权与
-  `--repair-permissions` 运行期自愈入口），
-  SHA-256 `B1587A1FE0BEEB2E6BBC550BC2692FBF26E30AE545BC9FE69BDC9F2FFAA5AFCD`。
+- 管理器：静态 Go x86_64，7,819,424 B（`0.2.5` 重新编译，授权改为 other 位、看护幂等判定
+  并改读持久配置），
+  SHA-256 `2A8785902D6D05DD3FDF91CA400433969184ACAC929AD4443164B2716751B3A1`。
 - 回调：静态 Go x86_64，2,793,632 B（`0.2.4` 重新编译，路径白名单纳入配置里的下载/归档根），
   SHA-256 `359DAA4A030CD503E3440854459DE17ABE48DB5865B7FE6811C242F2A775D503`。
   Go 二进制自 `0.2.4` 起带 `-ldflags="-s -w"` 构建，体积较此前版本明显下降，行为不变。
@@ -35,7 +41,7 @@
   `0.2.3` 起 RPC 别名默认值由 `Aria2 Pro` 改为 `Aria2`。
 - SDK：固定 `@trimjs/web-app@0.4.2`，仅纳入静态 `dist/index.js`；FPK Scope 为 `trim.file.userAccess`、`trim.file.sharedAccess`，manifest `micro_app=true`。
 
-本版溯源清单：`build-output/fpk-0.2.4.inner.SHA256SUMS`（49 个文件）。
+本版溯源清单：`build-output/fpk-0.2.5.inner.SHA256SUMS`（49 个文件）。
 外层 `wizard/` 目录自 `0.2.4` 起多出 `wizard/config`（应用设置表单），它不在 `app.tgz` 内，
 因此内层文件数仍为 49。
 
@@ -325,7 +331,7 @@ fnOS 系统分区与应用中心本身未受影响（`5666` 仍返回 200）。
 
 | 组件 | 大小 | SHA-256 |
 |---|---|---|
-| `aria2-manager` (arm64) | 7,209,120 B | `6263B6C34E3C06590FFE4352061B7FCD8D9DF8F2C79112F92B70B3BD2952C886` |
+| `aria2-manager` (arm64) | 7,209,120 B | `350E468A9D8FDD4C579A07D1E04371706E1A9391B896FF5269E5616855CF464C` |
 | `aria2-hook` (arm64) | 2,687,136 B | `68CE81CD93B3BD52EE493C5B0C7F5F9588E87EB190E557F2CE3F66426D562411` |
 | `aria2c` (arm64) | 10,070,168 B | `57097DA852528679971FA2BD43EBA7DD0742F72EE7538B6FD05053CB6D048627` |
 
@@ -335,8 +341,8 @@ ARM64 `aria2c` 静态核心由 GitHub Actions 在 `alpine:3.22` arm64 容器中�
 
 FPK 目录树由 `tools/build-arm64-fpk.py` 自动组装：复制 x86 FPK 模板，替换 Go 二进制，
 改 `manifest` 的 `platform = arm`（fnpack 1.2.3 用 `arm` 表示所有 ARM 变体包括 aarch64）。
-`0.2.4` 产物 `aria2-0.2.4-arm64.fpk`（10,432,337 B，外层 SHA-256
-`0685279DA19DB5B24DF27E40179F22C3CA6422BE02A76BC6A3ED7033AF4808BD`）。
+`0.2.5` 产物 `aria2-0.2.5-arm64.fpk`（10,432,622 B，外层 SHA-256
+`5073DEDB78B65D6C41C393B5CE74AB77520D799AE19E6476040531AC3BCF129F`）。
 
 ARM64 构建验证：
 - `aria2c`: ELF 64-bit ARM aarch64, statically linked, no NEEDED, `aria2 version 1.36.0`，

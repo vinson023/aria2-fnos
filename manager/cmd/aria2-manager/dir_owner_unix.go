@@ -3,12 +3,10 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -49,44 +47,39 @@ func writableAsUser(dir string, uid, gid int) error {
 	return nil
 }
 
-// dedicatedGroupGID 返回专属应用组的 gid（飞牛注入的 TRIM_GID）。
-// 飞牛为每个应用建了与应用同名的组，组内只有该应用的运行用户，
-// 因此把目录划给这个组比划给 AppUsers 更收敛。
-func dedicatedGroupGID() (int, bool) {
-	raw := strings.TrimSpace(os.Getenv("TRIM_GID"))
-	if raw == "" {
-		return 0, false
-	}
-	gid, err := strconv.Atoi(raw)
-	if err != nil || gid <= 0 {
-		return 0, false
-	}
-	return gid, true
-}
-
-// adoptDirectoryGroup 把目录的组改为专属应用组并补上组写权限，属主保持不变。
+// adoptDirectoryPermission 确保 other 位可写，返回是否实际发生了改动。
 //
-// 场景：用户在安装向导或应用设置里填了一个已存在的目录（例如 /vol1/1000/Download）。
-// 该目录属主是管理员、权限 755，而飞牛的 trimacl 不认 POSIX ACL（设备实测：
-// `setfacl -m u:aria2:rwx` 之后 aria2 依然写不进去），所以专属应用用户无法写入。
-// 直接 777 会把目录对所有人开放；chown 会改变用户在文件管理器里看到的属主。
-// 改组 + 补组写权限的副作用最小：属主与 other 位不变，写权限只给到本应用的专属组。
-func adoptDirectoryGroup(path string) error {
-	gid, ok := dedicatedGroupGID()
-	if !ok {
-		return errors.New("未取得专属应用组，无法自动授权")
-	}
+// 授权通道的选择来自实机对照实验（飞牛 fnOS，整机重启前后同一目录）：
+//
+//	775 admin:aria2          -> 705 admin:Administrators   组位被清零，授权失效
+//	707 admin:aria2          -> 707 admin:Administrators   组位本就是 0，权限位未变
+//	700 aria2:aria2（专属区） -> 完全未被处理
+//
+// 系统重置共享目录权限时只做「chgrp Administrators + 清空 group 位」，
+// owner 与 other 位原样保留。因此任何依赖 group 的授权（chgrp 到专属组并补组写权限）
+// 都会在开机后被抹掉，只有 other 位是稳定通道；把目录属主改成应用用户也会被一并改回。
+//
+// 判定必须看 other 位本身，不能看「当前能否写入」：group 授权仍然有效的目录（例如
+// 770 admin:aria2）当前可写，但开机后 group 位归零就会失效。
+//
+// 代价：other 可写意味着本机任意账号可写该目录。共享文件夹本身就是多用户写入场景，
+// SMB 侧仍有 trim_perms 控制，因此实际暴露面与用户原本给共享文件夹的「可读写」一致；
+// 相比给 aria2c 增加 cap_dac_override（可覆盖任意文件）仍是更收敛的选择。
+func adoptDirectoryPermission(path string) (bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%s 不是目录", path)
+		return false, fmt.Errorf("%s 不是目录", path)
 	}
-	// uid 传 -1 表示保持属主不变，只改组。
-	if err := os.Chown(path, -1, gid); err != nil {
-		return err
+	want := info.Mode().Perm() | 0o007
+	if want == info.Mode().Perm() {
+		return false, nil
 	}
-	// 回收 setgid 等特殊位，只保留原有权限并在组位上补 rwx。
-	return os.Chmod(path, info.Mode().Perm()|0o070)
+	// 只补 other 的 rwx，owner 与 group 位保持用户原有设定。
+	if err := os.Chmod(path, want); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -39,16 +39,14 @@ log_startup() {
     fi
 }
 
-# 运行期权限看护：实测下载/归档目录对应用用户是否可写，不可写时重新授权。
+# 运行期权限看护：实测下载/归档目录对应用用户是否可写，不可写时重新补授权。
 #
-# 飞牛在开机（以及部分共享目录操作后）会重新应用共享目录权限，把本应用补的组授权
-# 覆盖掉。启动流程里已经先修权限再拉起 aria2c，所以「应用启动」这一步不产生窗口；
-# 需要兜的是权限在应用已运行之后才被改回的情况（开机时权限服务晚于应用执行、或用户
-# 在文件管理器里改了目录权限）。一旦发生，aria2 会持续不可写，直到补回来为止。
+# 授权落在 other 位（见 manager 的 adoptDirectoryPermission）：实机对照确认，飞牛
+# 重启时只对共享目录做「chgrp Administrators + 清空 group 位」，owner 与 other 位
+# 保持不动，所以正常开机不会打断写权限。看护兜的是另一类情况——用户在文件管理器里
+# 改了目录权限、目录被整体重建、或快照回滚导致权限位丢失。
 #
-# 检查本身约 10 毫秒，因此固定 15 秒一次：既能压住开机后权限服务晚到的竞争窗口，
-# 也能覆盖用户在文件管理器里手动改权限的情况。看护随管理器退出而结束，
-# 不新增常驻服务。
+# 检查本身约 10 毫秒，因此固定 15 秒一次。看护随管理器退出而结束，不新增常驻服务。
 watch_download_permissions() {
     watcher_manager="$1"
     watcher_config="$2"
@@ -387,11 +385,13 @@ start)
         exit 1
     fi
     log_startup "启动完成（rpc=$rpc_port bt=$listen_port dht=$dht_listen_port 下载目录=$download_root）"
-    # 运行期权限看护：飞牛在开机和部分共享目录操作后会把目录权限重新应用成管理员所有，
-    # 覆盖掉启动时补上的组授权，aria2 随即失去写权限——表现为「下载全部失败」且应用中心
-    # 的「可访问的文件」显示该目录不可用，但配置本身没有任何问题。启动时补一次不够，
-    # 这里每 2 分钟实测一次，发现被改回就重新授权（管理器以 root 运行该子命令）。
-    watch_download_permissions "$server/aria2-manager" "$config_file" "$TRIM_PKGETC/rpc.secret" "$manager_pid" &
+    # 启动时已确保目录对应用用户可写；这里再拉一个看护，兜住运行期被外部改动的情况
+    # （用户在文件管理器里改权限、目录被重建、快照回滚）。检查是降权实测，不看 mode 假设。
+    # 看护读持久配置而不是 /run 副本：应用重启期间本函数会先删后建
+    # /run/aria2/config.json（见上方 rm -f + cp），落在这个窗口里的检查会因为
+    # 文件缺失而整次跳过，恰好错过权限被系统重置的时机。持久配置由
+    # config_callback 实时更新，root 身份读取不存在穿越问题。
+    watch_download_permissions "$server/aria2-manager" "$TRIM_PKGETC/config.json" "$TRIM_PKGETC/rpc.secret" "$manager_pid" &
     ;;
 stop)
     if [ -s "$config_file" ]; then cp "$config_file" "$TRIM_PKGETC/config.json" 2>/dev/null || true; fi

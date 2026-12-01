@@ -367,23 +367,22 @@ func writableByAppUser(dir string) bool {
 }
 
 // ensureAppWritable 保证专属应用用户可以写入目录。探测失败时尝试一次自动授权
-// （把目录划给专属应用组并补组写权限，属主不变），然后再探测。
+// （为 other 补写权限，属主与组不变），然后再探测。
 //
-// 用户自己填的目录（如 /vol1/1000/Download）属主是管理员、权限 755，飞牛的 trimacl
+// 用户自己填的目录（如 /vol1/1000/Download）属主是管理员、权限 705，飞牛的 trimacl
 // 又不认 POSIX ACL，因此未经过应用内目录选择器授权的目录 aria2 一律写不进去。
 // 没有这一步的话，安装向导里填任何已有目录都会让安装失败。
 func ensureAppWritable(dir string) error {
-	probeErr := probeAppWritable(dir)
-	if probeErr == nil {
-		return nil
-	}
-	if adoptErr := adoptDirectoryGroup(dir); adoptErr != nil {
-		return fmt.Errorf("aria2 用户对目录 %s 没有写入权限（%v），自动授权失败: %v", dir, probeErr, adoptErr)
-	}
+	changed, adoptErr := adoptDirectoryPermission(dir)
 	if err := probeAppWritable(dir); err != nil {
+		if adoptErr != nil {
+			return fmt.Errorf("aria2 用户对目录 %s 没有写入权限（%v），自动授权失败: %v", dir, err, adoptErr)
+		}
 		return fmt.Errorf("aria2 用户对目录 %s 仍无写入权限: %v", dir, err)
 	}
-	log.Printf("已把目录 %s 划给专属应用组并授予组写权限（属主不变）", dir)
+	if changed {
+		log.Printf("已为目录 %s 补上其他用户写权限（属主与组不变）", dir)
+	}
 	return nil
 }
 
@@ -1706,14 +1705,20 @@ func main() {
 			targets = append(targets, cfg.ArchiveRoot)
 		}
 		for _, target := range targets {
-			if probeAppWritable(target) == nil {
-				continue
-			}
-			if repairErr := ensureAppWritable(target); repairErr != nil {
+			// 幂等判定 other 位，而不是「当前能否写入」：group 授权尚在的目录当前可写，
+			// 但开机清零 group 位后就会失效，只看探测结果会把这类目录漏掉。
+			changed, repairErr := adoptDirectoryPermission(target)
+			if repairErr != nil {
 				log.Printf("重新授权目录 %s 失败: %v", target, repairErr)
 				continue
 			}
-			fmt.Printf("已重新授权目录 %s（组授权被外部重置）\n", target)
+			if probeErr := probeAppWritable(target); probeErr != nil {
+				log.Printf("重新授权目录 %s 后仍不可写: %v", target, probeErr)
+				continue
+			}
+			if changed {
+				fmt.Printf("已重新授权目录 %s（补上其他用户写权限）\n", target)
+			}
 		}
 		return
 	}

@@ -173,39 +173,43 @@ func TestConfigUpdateKeepsDownloadRootWhenArchiveUnwritable(t *testing.T) {
 	}
 }
 
-// 用户在安装向导里填写已有共享目录（如 /vol1/1000/Download）时，该目录属主是管理员、
-// 权限 755，飞牛的 trimacl 又不认 POSIX ACL，专属应用用户写不进去。ensureAppWritable
-// 应当把目录划给专属应用组并补组写权限，同时保持属主不变。
-//
-// 需要 root 才能改属组，且依赖飞牛注入的 TRIM_GID，因此在普通 CI 上跳过。
-func TestEnsureAppWritableAdoptsGroupWithoutChangingOwner(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("需要 root 才能修改目录属组")
-	}
-	if _, ok := dedicatedGroupGID(); !ok {
-		t.Skip("缺少 TRIM_GID，非飞牛环境")
-	}
+// 飞牛重置共享目录权限时只做「chgrp Administrators + 清空 group 位」，owner 与 other
+// 位原样保留（实测 775 -> 705 失效，707 -> 707 保持）。因此授权必须落在 other 位，
+// 且不得改动属主与组——改了也会被开机重置回滚。
+func TestAdoptDirectoryPermissionAddsOtherWrite(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o755); err != nil {
+	if err := os.Chmod(dir, 0o705); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureAppWritable(dir); err != nil {
-		t.Fatalf("ensureAppWritable: %v", err)
+	if changed, err := adoptDirectoryPermission(dir); err != nil {
+		t.Fatalf("adoptDirectoryPermission: %v", err)
+	} else if !changed {
+		t.Fatal("705 应触发补权，但返回未改动")
 	}
 	after, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Mode().Perm()&0o070 != 0o070 {
-		t.Fatalf("group write not granted: %v", after.Mode().Perm())
+	if after.Mode().Perm()&0o007 != 0o007 {
+		t.Fatalf("other write not granted: %v", after.Mode().Perm())
 	}
-	if uid, _, ok := directoryOwner(before); ok {
-		if uidAfter, _, okAfter := directoryOwner(after); !okAfter || uidAfter != uid {
-			t.Fatalf("owner changed: %d -> %d", uid, uidAfter)
+	if after.Mode().Perm()&0o770 != before.Mode().Perm()&0o770 {
+		t.Fatalf("owner/group bits changed: %v -> %v", before.Mode().Perm(), after.Mode().Perm())
+	}
+	if uid, gid, ok := directoryOwner(before); ok {
+		uidAfter, gidAfter, okAfter := directoryOwner(after)
+		if !okAfter || uidAfter != uid || gidAfter != gid {
+			t.Fatalf("owner changed: %d:%d -> %d:%d", uid, gid, uidAfter, gidAfter)
 		}
+	}
+	// 看护每 15 秒调用一次，必须幂等：已合规的目录不能反复改写 inode 元数据。
+	if changedAgain, err := adoptDirectoryPermission(dir); err != nil {
+		t.Fatalf("重复调用报错: %v", err)
+	} else if changedAgain {
+		t.Fatal("重复调用不应再次改动")
 	}
 }
